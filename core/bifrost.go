@@ -1197,6 +1197,13 @@ func (bifrost *Bifrost) ResponsesRequest(ctx *schemas.BifrostContext, req *schem
 		defer cancelCtx()
 	}
 
+	// Search-capable turns are time-sensitive and tool-dependent. Do not let
+	// answer-level semantic caching suppress the tool decision or replay stale
+	// results. Provider prompt caching remains unaffected.
+	if mcp.RequestUsesWebSearch(req) {
+		ctx.SetValue(schemas.BifrostContextKeyBypassSemanticCache, true)
+	}
+
 	response, err := bifrost.makeResponsesRequest(ctx, req)
 	if err != nil {
 		return nil, err
@@ -6415,6 +6422,12 @@ func (bifrost *Bifrost) handleStreamRequest(ctx *schemas.BifrostContext, req *sc
 				}
 			}()
 		}()
+	}
+
+	// Same semantic-cache bypass as ResponsesRequest, set here because a nil caller
+	// context only becomes an isolated request context above.
+	if mcp.RequestUsesWebSearch(req.ResponsesRequest) {
+		ctx.SetValue(schemas.BifrostContextKeyBypassSemanticCache, true)
 	}
 
 	// What the caller asked for, before any hook rewrites it: the name under which a session

@@ -12464,3 +12464,42 @@ func TestExecuteRequestWithRetries_StreamErrorEventRetryNamesTheUpstreamRequest(
 		t.Errorf("warnings = %q, want one drop_block warning ending in %q", logger.warns, want)
 	}
 }
+
+type webSearchBypassPlugin struct {
+	identityRecordingPlugin
+	bypassed bool
+}
+
+func (p *webSearchBypassPlugin) PreLLMHook(ctx *schemas.BifrostContext, req *schemas.BifrostRequest) (*schemas.BifrostRequest, *schemas.LLMPluginShortCircuit, error) {
+	p.bypassed, _ = ctx.Value(schemas.BifrostContextKeyBypassSemanticCache).(bool)
+	ch := make(chan *schemas.BifrostStreamChunk)
+	close(ch)
+	return req, &schemas.LLMPluginShortCircuit{Stream: ch}, nil
+}
+
+// A nil-context web-search stream must bypass the semantic cache for itself only, never by
+// marking the shared instance context that later requests derive from.
+func TestNilContextWebSearchStreamBypassStaysOnRequest(t *testing.T) {
+	initCtx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+	defer initCtx.Cancel()
+	plugin := &webSearchBypassPlugin{}
+	account := NewMockAccount()
+	account.AddProvider(schemas.OpenAI, 1, 10)
+	client, err := Init(initCtx, schemas.BifrostConfig{Account: account, Logger: NewNoOpLogger(), LLMPlugins: []schemas.LLMPlugin{plugin}})
+	require.NoError(t, err)
+	defer client.Shutdown()
+
+	stream, bfErr := client.ResponsesStreamRequest(nil, &schemas.BifrostResponsesRequest{
+		Provider: schemas.OpenAI,
+		Model:    "gpt-4o-mini",
+		Input: []schemas.ResponsesMessage{{
+			Role:    schemas.Ptr(schemas.ResponsesInputMessageRoleUser),
+			Content: &schemas.ResponsesMessageContent{ContentStr: schemas.Ptr("latest news")},
+		}},
+		Params: &schemas.ResponsesParameters{Tools: []schemas.ResponsesTool{{Type: schemas.ResponsesToolTypeWebSearch}}},
+	})
+	require.Nil(t, bfErr)
+	require.NoError(t, drainStreamWithDeadline(stream, 2*time.Second))
+	assert.True(t, plugin.bypassed, "the web-search stream itself must bypass the semantic cache")
+	assert.Nil(t, client.ctx.Value(schemas.BifrostContextKeyBypassSemanticCache), "the bypass leaked onto the shared instance context")
+}
