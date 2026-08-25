@@ -88,15 +88,21 @@ func ToAnthropicListModelsResponse(response *schemas.BifrostListModelsResponse) 
 		anthropicResponse.HasMore = *response.HasMore
 	}
 
-	// The provider prefix is stripped, so several providers can serve the same id; keep one row per id.
+	// Keep one row per id; a repeated id merges its display name and description.
 	indexByID := make(map[string]int, len(response.Data))
 	nameRanks := make([]int, 0, len(response.Data))
 	descRanks := make([]int, 0, len(response.Data))
 	for _, model := range response.Data {
-		_, modelID := schemas.ParseModelString(model.ID, schemas.Anthropic)
-		displayName, nameRank := listModelDisplayName(&model, modelID)
+		// Keep the full Bifrost id (provider/model). Stripping the known-provider
+		// prefix made Anthropic /v1/models look like native Anthropic, but clients
+		// then send the cropped id back and ParseModelString mis-routes it — e.g.
+		// CommandCode/deepseek/... becomes deepseek/... and hits the built-in
+		// deepseek provider. OpenAI list-models already returns the prefixed id.
+		// The bare id is still used to recognise names generated from it.
+		_, bareID := schemas.ParseModelString(model.ID, schemas.Anthropic)
+		displayName, nameRank := listModelDisplayName(&model, bareID)
 		description, descRank := listModelDescription(&model)
-		if i, ok := indexByID[modelID]; ok {
+		if i, ok := indexByID[model.ID]; ok {
 			existing := &anthropicResponse.Data[i]
 			if nameRank > nameRanks[i] {
 				existing.DisplayName = displayName
@@ -109,7 +115,7 @@ func ToAnthropicListModelsResponse(response *schemas.BifrostListModelsResponse) 
 			continue
 		}
 		anthropicModel := AnthropicModel{
-			ID:             modelID,
+			ID:             model.ID,
 			Type:           "model",
 			DisplayName:    displayName,
 			Description:    description,
@@ -120,7 +126,7 @@ func ToAnthropicListModelsResponse(response *schemas.BifrostListModelsResponse) 
 		if model.Created != nil {
 			anthropicModel.CreatedAt = time.Unix(*model.Created, 0)
 		}
-		indexByID[modelID] = len(anthropicResponse.Data)
+		indexByID[model.ID] = len(anthropicResponse.Data)
 		nameRanks = append(nameRanks, nameRank)
 		descRanks = append(descRanks, descRank)
 		anthropicResponse.Data = append(anthropicResponse.Data, anthropicModel)

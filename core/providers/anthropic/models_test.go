@@ -13,7 +13,7 @@ func TestToAnthropicListModelsResponse_NamesAndDescriptions(t *testing.T) {
 	resp := &schemas.BifrostListModelsResponse{Data: []schemas.Model{
 		// Backfilled alias with a generated name; the catalog name wins.
 		{ID: "bedrock/claude-fable-5-1", Name: schemas.Ptr("Claude Fable 5 1"), NormalizedName: schemas.Ptr("Claude Fable 5.1")},
-		// Same id from another provider with a real name and a catalog description.
+		// Same model from another provider keeps its own row: ids stay provider-prefixed.
 		{ID: "anthropic/claude-fable-5-1", Name: schemas.Ptr("Claude Fable 5.1 (Preview)"), AdditionalAttributes: map[string]string{"description": "Fast and cheap"}},
 		// Catalog display_name and description override the provider.
 		{ID: "anthropic/claude-opus-5-5", Name: schemas.Ptr("Claude Opus 5.5"), Description: schemas.Ptr("upstream"), AdditionalAttributes: map[string]string{"display_name": "Opus 5.5", "description": " Best for hard tasks "}},
@@ -21,19 +21,20 @@ func TestToAnthropicListModelsResponse_NamesAndDescriptions(t *testing.T) {
 		{ID: "azure/claude-haiku-4-5-2", Name: schemas.Ptr("")},
 		// Provider description is used when the catalog has none.
 		{ID: "anthropic/claude-sonnet-5", Name: schemas.Ptr("Claude Sonnet 5"), Description: schemas.Ptr("Balanced")},
-		// A later duplicate's catalog description replaces an earlier provider description.
+		// A later row with the same full id merges: its catalog description replaces the provider one.
 		{ID: "anthropic/claude-haiku-5", Name: schemas.Ptr("Claude Haiku 5"), Description: schemas.Ptr("upstream")},
-		{ID: "bedrock/claude-haiku-5", AdditionalAttributes: map[string]string{"description": "Catalog wins"}},
+		{ID: "anthropic/claude-haiku-5", AdditionalAttributes: map[string]string{"description": "Catalog wins"}},
 	}}
 
 	got := ToAnthropicListModelsResponse(resp)
 
 	want := []struct{ id, name, desc string }{
-		{"claude-fable-5-1", "Claude Fable 5.1 (Preview)", "Fast and cheap"},
-		{"claude-opus-5-5", "Opus 5.5", "Best for hard tasks"},
-		{"claude-haiku-4-5-2", "", ""},
-		{"claude-sonnet-5", "Claude Sonnet 5", "Balanced"},
-		{"claude-haiku-5", "Claude Haiku 5", "Catalog wins"},
+		{"bedrock/claude-fable-5-1", "Claude Fable 5.1", ""},
+		{"anthropic/claude-fable-5-1", "Claude Fable 5.1 (Preview)", "Fast and cheap"},
+		{"anthropic/claude-opus-5-5", "Opus 5.5", "Best for hard tasks"},
+		{"azure/claude-haiku-4-5-2", "", ""},
+		{"anthropic/claude-sonnet-5", "Claude Sonnet 5", "Balanced"},
+		{"anthropic/claude-haiku-5", "Claude Haiku 5", "Catalog wins"},
 	}
 	if len(got.Data) != len(want) {
 		t.Fatalf("got %d models, want %d: %+v", len(got.Data), len(want), got.Data)
@@ -144,5 +145,40 @@ func BenchmarkToAnthropicListModelsResponse(b *testing.B) {
 				_ = ToAnthropicListModelsResponse(resp)
 			}
 		})
+	}
+}
+
+// Anthropic list-models used to strip the first known-provider prefix via
+// ParseModelString. That matches native Anthropic (bare claude-* ids) but
+// breaks Bifrost as a gateway: CommandCode/deepseek/deepseek-v4-flash became
+// deepseek/deepseek-v4-flash, which ParseModelString then routed to the
+// built-in deepseek provider.
+func TestToAnthropicListModelsResponseKeepsProviderPrefixedID(t *testing.T) {
+	const customProvider schemas.ModelProvider = "CommandCode"
+	schemas.RegisterKnownProvider(customProvider)
+	t.Cleanup(func() { schemas.UnregisterKnownProvider(customProvider) })
+
+	got := ToAnthropicListModelsResponse(&schemas.BifrostListModelsResponse{
+		Data: []schemas.Model{
+			{ID: "openai/gpt-4o"},
+			{ID: "CommandCode/deepseek/deepseek-v4-flash"},
+			{ID: "anthropic/claude-sonnet-4-5"},
+		},
+	})
+	if got == nil {
+		t.Fatal("expected response")
+	}
+	if len(got.Data) != 3 {
+		t.Fatalf("len(Data) = %d, want 3", len(got.Data))
+	}
+	want := []string{
+		"openai/gpt-4o",
+		"CommandCode/deepseek/deepseek-v4-flash",
+		"anthropic/claude-sonnet-4-5",
+	}
+	for i, id := range want {
+		if got.Data[i].ID != id {
+			t.Errorf("Data[%d].ID = %q, want %q", i, got.Data[i].ID, id)
+		}
 	}
 }

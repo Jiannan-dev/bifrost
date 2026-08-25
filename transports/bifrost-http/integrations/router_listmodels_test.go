@@ -281,7 +281,7 @@ func TestIntegrationModelRoutesEnrichFromTheCatalog(t *testing.T) {
 
 	t.Run("anthropic list carries max_input_tokens and max_tokens", func(t *testing.T) {
 		entry := firstEntry(get("/anthropic/v1/models", "anthropic"))
-		require.Equal(t, "claude-test", entry["id"])
+		require.Equal(t, "anthropic/claude-test", entry["id"]) // fork: Anthropic list keeps the provider prefix
 		require.Equal(t, float64(200000), entry["max_input_tokens"], "entry: %v", entry)
 		require.Equal(t, float64(64000), entry["max_tokens"], "entry: %v", entry)
 	})
