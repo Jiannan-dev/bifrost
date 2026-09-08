@@ -24,10 +24,6 @@ streaming:
   keepalive-seconds: 15
   bootstrap-retries: 1
 
-quota-exceeded:
-  switch-project: true
-  switch-preview-model: true
-
 # Drain the higher-priority Codex OAuth account (priority is set on that
 # account's auth JSON, not here) until it hits quota, then fail over.
 # Session affinity keeps a conversation on one credential so prefix cache
