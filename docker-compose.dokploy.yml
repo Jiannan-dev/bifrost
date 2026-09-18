@@ -14,6 +14,7 @@ services:
       LOG_STYLE: json
       BIFROST_SETUP_TOKEN: ${BIFROST_SETUP_TOKEN:?Set BIFROST_SETUP_TOKEN in Dokploy}
       BIFROST_ENCRYPTION_KEY: ${BIFROST_ENCRYPTION_KEY:?Set BIFROST_ENCRYPTION_KEY in Dokploy}
+      BIFROST_LOGS_PG_PASSWORD: ${BIFROST_LOGS_PG_PASSWORD:?Set BIFROST_LOGS_PG_PASSWORD in Dokploy}
       BIFROST_ENV_LABEL: ${BIFROST_ENV_LABEL:-prod}
       GOMEMLIMIT: ${GOMEMLIMIT:-}
       # Same value the UI key should reference as env.CLIPROXY_API_KEY.
@@ -32,6 +33,9 @@ services:
       timeout: 10s
       start_period: 15s
       retries: 3
+    networks:
+      - default
+      - postgres
 
   # OpenAI Codex OAuth sidecar. Not published; Bifrost reaches it as
   # http://cli-proxy-api:8317 (no /v1 suffix). After first deploy, log in once:
@@ -68,3 +72,8 @@ volumes:
   bifrost-data:
   cliproxy-auth:
   cliproxy-logs:
+
+networks:
+  postgres:
+    external: true
+    name: postgres
