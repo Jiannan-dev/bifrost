@@ -392442,6 +392442,80 @@
           }
         }
       ]
+    },
+    {
+      "name": "905. message_delta follows held tool calls (fork) (held-tool-call-message-delta)",
+      "description": "Fork feature. With a deferred tool on a model that has no tool search of its own, the gateway holds client tool calls until the turn ends, but used to forward Anthropic's message_delta at once, so it reached the client before the tool_use blocks. Claude Code then stopped writing the conversation to its session file, and a session resumed after a kill lost its history. deepseek-v4-flash-anthropic is a non-Claude model on an Anthropic Messages upstream, the route that has a message_delta to forward. Red before the fix: message_delta comes before content_block_start of the tool_use.",
+      "item": [
+        {
+          "name": "deepseek/deepseek-v4-flash-anthropic /anthropic/v1/messages stream: message_delta follows the tool_use blocks (held-tool-call-message-delta)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "var txt = pm.response.text() || '';",
+                  "pm.test('message_delta order: 200', function () {",
+                  "  pm.expect(pm.response.code, 'want 200: ' + txt.slice(0, 400)).to.eql(200);",
+                  "});",
+                  "var events = txt.split('\\n').filter(function (l) { return l.indexOf('data: ') === 0; }).map(function (l) {",
+                  "  try { return JSON.parse(l.slice(6)); } catch (e) { return null; }",
+                  "}).filter(function (e) { return e; });",
+                  "var types = events.map(function (e) { return e.type; });",
+                  "pm.test('message_delta order: the client tool is called', function () {",
+                  "  var uses = events.filter(function (e) { return e.type === 'content_block_start' && e.content_block && e.content_block.type === 'tool_use' && e.content_block.name === 'get_weather'; });",
+                  "  pm.expect(uses.length, 'want a get_weather tool_use - a text-only stream never exercises the held call: ' + txt.slice(0, 800)).to.be.above(0);",
+                  "});",
+                  "pm.test('message_delta order: message_delta comes after every content block', function () {",
+                  "  pm.expect(types.indexOf('message_delta'), 'no message_delta: ' + types.join(' ')).to.be.above(-1);",
+                  "  pm.expect(types.indexOf('message_delta'), 'message_delta overtook a content block: ' + types.join(' ')).to.be.above(types.lastIndexOf('content_block_stop'));",
+                  "  pm.expect(types[types.length - 1], types.join(' ')).to.eql('message_stop');",
+                  "});",
+                  "pm.test('message_delta order: it reports tool_use and the prompt tokens', function () {",
+                  "  var last = events.filter(function (e) { return e.type === 'message_delta'; }).pop() || {};",
+                  "  pm.expect((last.delta || {}).stop_reason, JSON.stringify(last)).to.eql('tool_use');",
+                  "  pm.expect((last.usage || {}).input_tokens, 'input_tokens must not be reported as 0: ' + JSON.stringify(last)).to.not.eql(0);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "anthropic-version",
+                "value": "2023-06-01"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"deepseek/deepseek-v4-flash-anthropic\",\n  \"max_tokens\": 1024,\n  \"stream\": true,\n  \"tools\": [\n    {\n      \"name\": \"get_weather\",\n      \"description\": \"Get the current weather for a city.\",\n      \"input_schema\": {\n        \"type\": \"object\",\n        \"properties\": {\n          \"city\": {\n            \"type\": \"string\"\n          }\n        },\n        \"required\": [\n          \"city\"\n        ]\n      }\n    },\n    {\n      \"name\": \"lookup_city_code\",\n      \"description\": \"Look up the IATA code for a city.\",\n      \"defer_loading\": true,\n      \"input_schema\": {\n        \"type\": \"object\",\n        \"properties\": {\n          \"city\": {\n            \"type\": \"string\"\n          }\n        },\n        \"required\": [\n          \"city\"\n        ]\n      }\n    }\n  ],\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"What is the weather in Paris? Call get_weather.\"\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/anthropic/v1/messages",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "anthropic",
+                "v1",
+                "messages"
+              ]
+            }
+          }
+        }
+      ]
     }
   ]
 }

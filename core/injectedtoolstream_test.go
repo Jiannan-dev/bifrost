@@ -355,6 +355,100 @@ func TestInjectedResponsesStream_ClientCallIsReleasedAtTurnEnd(t *testing.T) {
 	assert.Equal(t, "c1", *last.event.Response.Output[0].CallID)
 }
 
+func (r *responsesEvents) messageDelta(stopReason string, output int) *schemas.BifrostResponsesStreamResponse {
+	e := r.ev("message_delta")
+	e.Response = &schemas.BifrostResponsesResponse{
+		StopReason: schemas.Ptr(stopReason),
+		Usage:      &schemas.ResponsesResponseUsage{OutputTokens: output},
+	}
+	return e
+}
+
+// Anthropic's message_delta ends the message. Claude Code stops saving the conversation
+// when it arrives before a tool_use block, so a resumed session loses its history.
+func TestInjectedResponsesStream_MessageDeltaFollowsHeldClientCall(t *testing.T) {
+	s := newInjectedResponsesStream(testInjectedSet(t))
+	r := &responsesEvents{respID: "resp_1"}
+	emits := feedResponses(s,
+		r.created(),
+		r.item(schemas.ResponsesStreamResponseTypeOutputItemAdded, 0, responsesFunctionCall("c1", "get_weather")),
+		r.argsDelta(0, "fc_c1", `{}`),
+		r.item(schemas.ResponsesStreamResponseTypeOutputItemDone, 0, responsesFunctionCall("c1", "get_weather")),
+		r.messageDelta("tool_calls", 1),
+		r.completed(5),
+	)
+	var types []schemas.ResponsesStreamResponseType
+	for i, e := range emits {
+		assert.Equal(t, i, e.event.SequenceNumber)
+		types = append(types, e.event.Type)
+	}
+	require.Equal(t, []schemas.ResponsesStreamResponseType{
+		schemas.ResponsesStreamResponseTypeCreated,
+		schemas.ResponsesStreamResponseTypeOutputItemAdded,
+		schemas.ResponsesStreamResponseTypeFunctionCallArgumentsDelta,
+		schemas.ResponsesStreamResponseTypeOutputItemDone,
+		"message_delta",
+		schemas.ResponsesStreamResponseTypeCompleted,
+	}, types)
+	assert.Equal(t, "tool_calls", *emits[4].event.Response.StopReason)
+}
+
+// A searched turn's message_delta is not the end of the client's message: only the last
+// turn's is sent, with the usage of every turn.
+func TestInjectedResponsesStream_OneMessageDeltaAcrossTurns(t *testing.T) {
+	s := newInjectedResponsesStream(testInjectedSet(t))
+	t1 := &responsesEvents{respID: "resp_1"}
+	all := feedResponses(s,
+		t1.created(),
+		t1.item(schemas.ResponsesStreamResponseTypeOutputItemAdded, 0, responsesFunctionCall("c1", "web_search")),
+		t1.item(schemas.ResponsesStreamResponseTypeOutputItemDone, 0, responsesFunctionCall("c1", "web_search")),
+		t1.messageDelta("tool_calls", 1),
+		t1.completed(10),
+	)
+	require.True(t, s.continues())
+	s.endTurn()
+	t2 := &responsesEvents{respID: "resp_2"}
+	upstreamDelta := t2.messageDelta("stop", 1)
+	all = append(all, feedResponses(s,
+		t2.created(),
+		t2.item(schemas.ResponsesStreamResponseTypeOutputItemAdded, 0, textItem("msg_2", "")),
+		t2.textDelta(0, "msg_2", "Sunny."),
+		t2.item(schemas.ResponsesStreamResponseTypeOutputItemDone, 0, textItem("msg_2", "Sunny.")),
+		upstreamDelta,
+		t2.completed(20),
+	)...)
+
+	var deltas []*schemas.BifrostResponsesStreamResponse
+	for _, e := range all {
+		if e.event.Type == "message_delta" {
+			deltas = append(deltas, e.event)
+		}
+	}
+	require.Len(t, deltas, 1)
+	assert.Equal(t, "stop", *deltas[0].Response.StopReason)
+	assert.Equal(t, 30, deltas[0].Response.Usage.InputTokens)
+	assert.Equal(t, 2, deltas[0].Response.Usage.OutputTokens)
+	assert.Zero(t, upstreamDelta.Response.Usage.InputTokens, "the upstream event is not mutated")
+	assert.Equal(t, "message_delta", string(all[len(all)-2].event.Type), "it comes right before completion")
+}
+
+func BenchmarkInjectedResponsesStream_ClientCall(b *testing.B) {
+	r := &responsesEvents{respID: "resp_1"}
+	events := []*schemas.BifrostResponsesStreamResponse{
+		r.created(),
+		r.item(schemas.ResponsesStreamResponseTypeOutputItemAdded, 0, responsesFunctionCall("c1", "get_weather")),
+		r.argsDelta(0, "fc_c1", `{}`),
+		r.item(schemas.ResponsesStreamResponseTypeOutputItemDone, 0, responsesFunctionCall("c1", "get_weather")),
+		r.messageDelta("tool_calls", 1),
+		r.completed(5),
+	}
+	set := &injectedToolSet{maxDepth: 3}
+	b.ReportAllocs()
+	for b.Loop() {
+		feedResponses(newInjectedResponsesStream(set), events...)
+	}
+}
+
 func TestInjectedResponsesStream_ClientCallBeforeInjectedCallIsDropped(t *testing.T) {
 	s := newInjectedResponsesStream(testInjectedSet(t))
 	r := &responsesEvents{respID: "resp_1"}

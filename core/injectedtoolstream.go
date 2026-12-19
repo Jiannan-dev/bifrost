@@ -616,6 +616,7 @@ type injectedResponsesStream struct {
 	injected    []schemas.ChatAssistantMessageToolCall
 	hasInjected bool
 	more        bool
+	stopDelta   *schemas.BifrostResponsesStreamResponse // Anthropic message_delta, sent after the turn's last item
 }
 
 func newInjectedResponsesStream(set *injectedToolSet) *injectedResponsesStream {
@@ -648,6 +649,13 @@ func (s *injectedResponsesStream) onEvent(ev *schemas.BifrostResponsesStreamResp
 			failed.Response = &response
 		}
 		return []responsesEmit{{event: failed, terminal: true}}
+	}
+
+	// message_delta ends the client's message, so it must not overtake held tool calls or
+	// be sent for a turn that is re-asked.
+	if ev.Type == "message_delta" && !final {
+		s.stopDelta = ev
+		return nil
 	}
 
 	var emits []responsesEmit
@@ -812,6 +820,15 @@ func (s *injectedResponsesStream) onTurnEnd(ev *schemas.BifrostResponsesStreamRe
 	s.more = false
 
 	emits := s.releaseHeld()
+	if s.stopDelta != nil {
+		delta := s.renumber(s.stopDelta, nil)
+		if delta.Response != nil && s.usage != nil {
+			response := *delta.Response
+			response.Usage = s.usage.ToResponsesResponseUsage()
+			delta.Response = &response
+		}
+		emits = append(emits, responsesEmit{event: delta})
+	}
 	terminal := s.renumber(ev, nil)
 	response := schemas.BifrostResponsesResponse{}
 	if ev.Response != nil {
@@ -853,7 +870,7 @@ func (s *injectedResponsesStream) endTurn() ([]schemas.ResponsesMessage, []schem
 	replay, injected := s.replay, s.injected
 	s.depth++
 	s.routes, s.indexes, s.itemRoutes = nil, nil, nil
-	s.held, s.replay, s.injected = nil, nil, nil
+	s.held, s.replay, s.injected, s.stopDelta = nil, nil, nil, nil
 	s.holding, s.live, s.sentCall, s.hasInjected, s.more = false, false, false, false, false
 	s.heldText = 0
 	return replay, injected
